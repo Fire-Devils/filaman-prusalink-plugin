@@ -165,3 +165,9 @@ PYTHONPATH=.:<this repo> .venv/bin/python -m pytest <this repo>/tests -q
 ```
 
 Layout: `prusalink/driver.py` (polling, slots, booking), `client.py` (HTTP, Digest/API key), `gcode_meta.py` (reading G-code/bgcode), `slot_locations.py` (assignment as locations).
+
+### Release
+
+DE: Version in `prusalink/plugin.json` auf `devel` erhöhen, nach `main` mergen. Der Workflow `.github/workflows/release.yml` testet und veröffentlicht dann `prusalink-<version>.zip` als GitHub-Release.
+
+EN: Bump the version in `prusalink/plugin.json` on `devel`, merge to `main`. The workflow `.github/workflows/release.yml` then runs the tests and publishes `prusalink-<version>.zip` as a GitHub release.

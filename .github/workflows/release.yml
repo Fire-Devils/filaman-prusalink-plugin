@@ -1,0 +1,99 @@
+name: Release
+
+# Builds the installable FilaMan plugin ZIP and publishes it as a GitHub release
+# when the version in prusalink/plugin.json changes on main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - prusalink/plugin.json
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Runs third-party code (pip packages, tests) with a read-only token.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Fire-Devils/filaman-system
+          ref: main
+          path: filaman-system
+          sparse-checkout: backend
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run tests
+        env:
+          DATABASE_URL: 'sqlite+aiosqlite:///:memory:'
+          PLUGINS_DIR: ${{ runner.temp }}/filaman-test-plugins
+          SECRET_KEY: ci-test-secret
+          CSRF_SECRET_KEY: ci-test-csrf-secret
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet -e "filaman-system/backend[dev]" aiosqlite httpx pytest pytest-asyncio
+          cd filaman-system/backend
+          PYTHONPATH=".:$GITHUB_WORKSPACE" python -m pytest "$GITHUB_WORKSPACE/tests" -q -o asyncio_mode=auto
+
+  release:
+    # Only shell, zip and gh run here; this job alone may write releases.
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read version
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import json; print(json.load(open('prusalink/plugin.json'))['version'])")
+          KEY=$(python3 -c "import json; print(json.load(open('prusalink/plugin.json'))['plugin_key'])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "zip=${KEY}-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release v$VERSION already exists, nothing to do."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build ZIP
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          find prusalink -name '__pycache__' -prune -exec rm -rf {} +
+          zip -r -X "${{ steps.meta.outputs.zip }}" prusalink -x '*.pyc'
+          sha256sum "${{ steps.meta.outputs.zip }}" | tee SHA256SUMS
+
+      - name: Publish release
+        if: steps.meta.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          SHA=$(cut -d' ' -f1 SHA256SUMS)
+          gh release create "v${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.zip }}" \
+            --target "$GITHUB_SHA" \
+            --title "PrusaLink ${{ steps.meta.outputs.version }}" \
+            --notes "Install in FilaMan: Admin > Plugins (upload \`${{ steps.meta.outputs.zip }}\`). Works with PrusaLink on MK4/MK4S/MK3.9/Core One incl. MMU3, see README.
+
+          SHA-256: \`$SHA\`"
+        env:
+          GH_TOKEN: ${{ github.token }}
