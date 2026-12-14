@@ -1,0 +1,171 @@
+{
+  "icon": "icon.svg",
+  "plugin_key": "prusalink",
+  "name": "PrusaLink",
+  "driver_key": "prusalink",
+  "plugin_type": "driver",
+  "version": "0.1.0",
+  "description": "Connects Prusa printers with PrusaLink (MK4/MK4S, MK3.9, XL, Core One) to FilaMan, including the MMU3. Shows one slot per tool, assigns spools from FilaMan and books the filament weight of finished and stopped prints. See the README.",
+  "author": "FilaMan",
+  "homepage": "https://www.filaman.app",
+  "license": "AGPL-3.0-or-later",
+  "dependencies": [],
+  "config_schema": {
+    "type": "object",
+    "properties": {
+      "printer_url": {
+        "type": "string",
+        "title": "PrusaLink URL",
+        "description": "Address of the printer, e.g. http://192.168.1.50 (IP or hostname, no credentials in the URL).",
+        "x-i18n": {
+          "de": {
+            "title": "PrusaLink-URL",
+            "description": "Adresse des Druckers, z. B. http://192.168.1.50 (IP oder Hostname, keine Zugangsdaten in der URL)."
+          },
+          "fr": {
+            "title": "URL PrusaLink",
+            "description": "Adresse de l’imprimante, p. ex. http://192.168.1.50 (IP ou nom d’hôte, sans identifiants dans l’URL)."
+          }
+        }
+      },
+      "username": {
+        "type": "string",
+        "title": "Username",
+        "description": "PrusaLink user name. Prusa printers use \"maker\" by default.",
+        "default": "maker",
+        "x-i18n": {
+          "de": {
+            "title": "Benutzername",
+            "description": "PrusaLink-Benutzername. Prusa-Drucker verwenden standardmäßig \"maker\"."
+          },
+          "fr": {
+            "title": "Nom d’utilisateur",
+            "description": "Nom d’utilisateur PrusaLink. Les imprimantes Prusa utilisent « maker » par défaut."
+          }
+        }
+      },
+      "password": {
+        "type": "string",
+        "title": "Password",
+        "description": "PrusaLink password, shown on the printer under Settings > Network > PrusaLink. Used for HTTP Digest authentication.",
+        "x-i18n": {
+          "de": {
+            "title": "Passwort",
+            "description": "PrusaLink-Passwort, am Drucker unter Einstellungen > Netzwerk > PrusaLink zu finden. Wird für die HTTP-Digest-Anmeldung verwendet."
+          },
+          "fr": {
+            "title": "Mot de passe",
+            "description": "Mot de passe PrusaLink, visible sur l’imprimante sous Réglages > Réseau > PrusaLink. Utilisé pour l’authentification HTTP Digest."
+          }
+        }
+      },
+      "api_key": {
+        "type": "string",
+        "title": "API Key (optional)",
+        "description": "Alternative to the password: an API key, sent as X-Api-Key. Ignored when a password is set.",
+        "x-i18n": {
+          "de": {
+            "title": "API-Schlüssel (optional)",
+            "description": "Alternative zum Passwort: ein API-Schlüssel, der als X-Api-Key gesendet wird. Wird ignoriert, wenn ein Passwort gesetzt ist."
+          },
+          "fr": {
+            "title": "Clé API (facultatif)",
+            "description": "Alternative au mot de passe : une clé API envoyée dans X-Api-Key. Ignorée si un mot de passe est défini."
+          }
+        }
+      },
+      "verify_tls": {
+        "type": "boolean",
+        "title": "Verify TLS certificate",
+        "description": "Verify the HTTPS certificate of the printer. Switch off only for self-signed certificates.",
+        "default": true,
+        "x-i18n": {
+          "de": {
+            "title": "TLS-Zertifikat prüfen",
+            "description": "HTTPS-Zertifikat des Druckers prüfen. Nur bei selbstsignierten Zertifikaten ausschalten."
+          },
+          "fr": {
+            "title": "Vérifier le certificat TLS",
+            "description": "Vérifier le certificat HTTPS de l’imprimante. À désactiver uniquement pour les certificats auto-signés."
+          }
+        }
+      },
+      "slot_count": {
+        "type": "integer",
+        "title": "Number of slots",
+        "description": "0 = automatic: 5 slots when the printer reports an MMU3, otherwise 1. Maximum 5.",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 5,
+        "x-i18n": {
+          "de": {
+            "title": "Anzahl Slots",
+            "description": "0 = automatisch: 5 Slots, wenn der Drucker einen MMU3 meldet, sonst 1. Maximal 5."
+          },
+          "fr": {
+            "title": "Nombre d’emplacements",
+            "description": "0 = automatique : 5 emplacements si l’imprimante signale un MMU3, sinon 1. Maximum 5."
+          }
+        }
+      },
+      "book_consumption": {
+        "type": "boolean",
+        "title": "Book consumption",
+        "description": "After a print, book the filament weight from the slicer data to the spools in the slots (not when FilaMan books print jobs itself).",
+        "default": true,
+        "x-i18n": {
+          "de": {
+            "title": "Verbrauch buchen",
+            "description": "Nach dem Druck das Filamentgewicht aus den Slicer-Daten auf die Spulen in den Slots buchen (nicht, wenn FilaMan Druckjobs selbst bucht)."
+          },
+          "fr": {
+            "title": "Comptabiliser la consommation",
+            "description": "Après l’impression, comptabiliser le poids de filament issu des données du slicer sur les bobines des emplacements (pas lorsque FilaMan comptabilise lui-même les travaux d’impression)."
+          }
+        }
+      },
+      "poll_interval_seconds": {
+        "type": "integer",
+        "title": "Poll Interval (seconds)",
+        "description": "How often the printer state is read.",
+        "default": 5,
+        "minimum": 3,
+        "maximum": 300,
+        "x-i18n": {
+          "de": {
+            "title": "Abfrageintervall (Sekunden)",
+            "description": "Wie oft der Druckerstatus gelesen wird."
+          },
+          "fr": {
+            "title": "Intervalle d’interrogation (secondes)",
+            "description": "Fréquence de lecture de l’état de l’imprimante."
+          }
+        }
+      },
+      "request_timeout_seconds": {
+        "type": "integer",
+        "title": "Request Timeout (seconds)",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 120,
+        "x-i18n": {
+          "de": {
+            "title": "Anfrage-Timeout (Sekunden)"
+          },
+          "fr": {
+            "title": "Délai d’expiration des requêtes (secondes)"
+          }
+        }
+      }
+    },
+    "required": [
+      "printer_url"
+    ]
+  },
+  "capabilities": {
+    "has_slots": true,
+    "has_rfid": false,
+    "has_ams": false,
+    "supports_auto_match": false
+  }
+}

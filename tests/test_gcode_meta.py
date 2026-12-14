@@ -1,0 +1,110 @@
+"""Pure parsing tests: metadata values, plain G-code, bgcode (all compressions)."""
+
+import pytest
+
+from prusalink import gcode_meta as gm
+
+from .conftest import hs_encode, hs_literals, make_bgcode
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        (12.5, [12.5]),
+        (3, [3.0]),
+        ([1.2, 3.4], [1.2, 3.4]),
+        (["1.2", "0", 3], [1.2, 0.0, 3.0]),
+        ("1.2, 3.4", [1.2, 3.4]),
+        ("1.2,0.0,3.4", [1.2, 0.0, 3.4]),
+        ("7.5", [7.5]),
+        ("1.2; 3.4", [1.2, 3.4]),
+        ("0, 0", None),
+        ("", None),
+        (None, None),
+        ("abc", None),
+        (True, None),
+        ({"a": 1}, None),
+        (-4.0, None),
+    ],
+)
+def test_parse_grams_value(raw, expected):
+    assert gm.parse_grams_value(raw) == expected
+
+
+def test_grams_from_meta_prefers_per_tool_and_accepts_both_keys():
+    assert gm.grams_from_meta({"filament used [g]": "5.0"}) == [5.0]
+    assert gm.grams_from_meta({"filament used [g] per tool": [1, 2]}) == [1.0, 2.0]
+    both = {"filament used [g]": 9.0, "filament used [g] per tool": ["1.0", "2.0"]}
+    assert gm.grams_from_meta(both) == [1.0, 2.0]
+    assert gm.grams_from_meta({"temperature": 215}) is None
+    assert gm.grams_from_meta(None) is None
+
+
+def test_assign_tools():
+    assert gm.assign_tools([4.0], 1) == {0: 4.0}
+    assert gm.assign_tools([4.0], 5) == {0: 4.0}
+    assert gm.assign_tools([1.0, 0.0, 3.0], 5) == {0: 1.0, 2: 3.0}
+    assert gm.assign_tools([1.0, 2.0, 3.0], 2) == {0: 1.0, 1: 2.0}
+
+
+def test_plain_gcode():
+    text = (
+        b"G1 X1\n; filament used [mm] = 10.0, 20.0\n"
+        b"; filament used [g] = 1.25, 0.00, 2.5\n; total filament cost = 1\n"
+    )
+    assert gm.parse_gcode(text) == [1.25, 0.0, 2.5]
+    assert gm.parse_gcode(b"; filament used [g] = 3.0\r\n") == [3.0]
+    assert gm.parse_gcode(b"G1 X1\n") is None
+    # also found in the middle of a big file
+    assert gm.parse_gcode(b"G1\n" * 100000 + b"; filament used [g] = 8.5\n" + b"G1\n" * 1000) == [8.5]
+
+
+@pytest.mark.parametrize("compression", [0, 1, 2, 3])
+@pytest.mark.parametrize("checksum", [True, False])
+def test_bgcode_print_metadata(compression, checksum):
+    data = make_bgcode(compression=compression, checksum=checksum)
+    assert gm.parse_bgcode(data) == [1.5, 0.0, 3.25]
+    assert gm.parse_print_file(data) == [1.5, 0.0, 3.25]
+
+
+def test_bgcode_slicer_metadata_block_and_missing_value():
+    assert gm.parse_bgcode(make_bgcode("2.0, 4.0", in_block=2)) == [2.0, 4.0]
+    assert gm.parse_bgcode(make_bgcode("2.0", key="other key")) is None
+
+
+def test_bgcode_incomplete_and_invalid():
+    data = make_bgcode()
+    with pytest.raises(gm.BgcodeIncomplete):
+        gm.parse_bgcode(data[:30])
+    with pytest.raises(gm.BgcodeIncomplete):
+        gm.parse_bgcode(data[:3])
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(b"NOPE" + b"\x00" * 20)
+
+
+def test_bgcode_unknown_compression_is_unsupported():
+    data = bytearray(make_bgcode(compression=1))
+    # patch the compression field of the print metadata block to 9
+    marker = b"\x04\x00\x01\x00"
+    index = bytes(data).index(marker)
+    data[index + 2] = 9
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(bytes(data))
+
+
+def test_heatshrink_with_backreference():
+    # "abcabcabc": literals a b c, then copy 6 bytes from 3 back
+    stream = hs_encode([ord("a"), ord("b"), ord("c"), (3, 6)], window_bits=11)
+    assert gm.heatshrink_decompress(stream, 11, 4, 9) == b"abcabcabc"
+    stream12 = hs_encode([ord("a"), (1, 4)], window_bits=12)
+    assert gm.heatshrink_decompress(stream12, 12, 4, 5) == b"aaaaa"
+
+
+def test_heatshrink_bad_reference():
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.heatshrink_decompress(hs_encode([(5, 2)]), 11, 4, 2)
+
+
+def test_heatshrink_literal_roundtrip():
+    data = b"filament used [g]=1.0\n"
+    assert gm.heatshrink_decompress(hs_literals(data), 11, 4, len(data)) == data
