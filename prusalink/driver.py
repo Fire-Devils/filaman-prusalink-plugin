@@ -591,6 +591,7 @@ class Driver(SlotLocationMixin, BaseDriver):
             return None
 
         state = {"abandoned": False, "need": 0}
+        walk = gcode_meta.BgcodeWalk()
 
         def enough(buffer: bytearray) -> bool:
             # A bgcode file is decided by its first blocks: stop reading there.
@@ -601,7 +602,10 @@ class Driver(SlotLocationMixin, BaseDriver):
             if len(buffer) < state["need"]:
                 return False
             try:
-                need = gcode_meta.bgcode_needed_length(buffer)
+                need = gcode_meta.bgcode_needed_length(buffer, walk)
+            except gcode_meta.BgcodeTooManyBlocks:
+                state["abandoned"] = True
+                return True
             except gcode_meta.BgcodeUnsupported:
                 return True  # parsed (and reported) after the download
             if need == 0:
@@ -626,7 +630,8 @@ class Driver(SlotLocationMixin, BaseDriver):
             return None
         if state["abandoned"]:
             logger.warning(
-                "PrusaLink printer %s: no metadata in the first %d MB of %s, giving up",
+                "PrusaLink printer %s: no usable metadata within %d MB or the block limit "
+                "of %s, giving up",
                 self.printer_id,
                 MAX_BGCODE_SCAN_BYTES // (1024 * 1024),
                 path,

@@ -172,3 +172,62 @@ def test_needed_length_tracks_block_headers():
     assert gm.bgcode_needed_length(data[:5]) > 5
     assert gm.bgcode_needed_length(data[:40]) > 40
     assert gm.bgcode_needed_length(data) == 0
+
+
+def _file(*blocks, checksum=0):
+    return b"GCDE" + (1).to_bytes(4, "little") + checksum.to_bytes(2, "little") + b"".join(blocks)
+
+
+def test_total_decode_budget_across_metadata_blocks():
+    import zlib
+
+    from .conftest import _block
+
+    text = b"a=1\n" * 150_000  # 600 kB each, under the per-block cap
+    blocks = [
+        _block(t, zlib.compress(text), compression=1, uncompressed=len(text), crc=False)
+        for t in (0, 2, 3)
+    ]
+    data = _file(*blocks, _block(4, b"filament used [g]=1.0\n", crc=False), _block(1, b"G1\n", crc=False))
+    with pytest.raises(gm.BgcodeUnsupported, match="too much"):
+        gm.parse_bgcode(data)
+
+
+def test_only_the_first_block_of_each_type_is_decoded():
+    from .conftest import _block
+
+    junk = [_block(2, b"layer_height=0.2\n", crc=False) for _ in range(20)]
+    data = _file(*junk, _block(4, b"filament used [g]=2.0\n", crc=False), _block(1, b"G1\n", crc=False))
+    assert gm.parse_bgcode(data) == [2.0]
+
+
+def test_too_many_blocks_before_the_metadata():
+    from .conftest import _block
+
+    blocks = [_block(0, b"a=1\n", crc=False) for _ in range(gm.MAX_BLOCKS_BEFORE_METADATA + 5)]
+    data = _file(*blocks, _block(4, b"filament used [g]=2.0\n", crc=False), _block(1, b"G1\n", crc=False))
+    with pytest.raises(gm.BgcodeTooManyBlocks):
+        gm.parse_bgcode(data)
+    with pytest.raises(gm.BgcodeTooManyBlocks):
+        gm.bgcode_needed_length(data)
+
+
+def test_walker_resumes_instead_of_restarting():
+    data = make_bgcode()
+    walk = gm.BgcodeWalk()
+    positions = []
+    for size in range(1, len(data) + 1, 7):
+        if gm.bgcode_needed_length(data[:size], walk) == 0:
+            break
+        positions.append(walk.pos)
+    assert positions == sorted(positions) and positions[-1] > 10
+    assert walk.blocks >= 2
+
+    # resuming at the print metadata block never looks at the bytes before it
+    broken = bytearray(data)
+    broken[10:walk.pos] = b"\xff" * (walk.pos - 10)
+    again = gm.BgcodeWalk(pos=walk.pos, blocks=walk.blocks)
+    assert gm.bgcode_needed_length(bytes(broken), again) == 0
+    # while a fresh walk over the same bytes fails on them
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.bgcode_needed_length(bytes(broken))

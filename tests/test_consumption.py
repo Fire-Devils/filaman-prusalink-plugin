@@ -355,3 +355,25 @@ async def test_bgcode_without_metadata_in_first_4_mb_is_abandoned(
     assert await events_of(db, db.spool_ids[0]) == []
     assert "giving up" in caplog.text
     assert driver.health()["connected"] is True
+
+
+async def test_bgcode_with_too_many_blocks_is_abandoned(printer_api, make_driver, db, caplog):
+    from prusalink import gcode_meta
+
+    from .conftest import _block
+
+    head = b"GCDE" + (1).to_bytes(4, "little") + (0).to_bytes(2, "little")
+    blocks = b"".join(_block(0, b"a=1\n", crc=False) for _ in range(gcode_meta.MAX_BLOCKS_BEFORE_METADATA + 10))
+    printer_api.files["/usb/PART~1.BGC"] = (
+        head + blocks + _block(4, b"filament used [g]=9.0\n", crc=False) + _block(1, b"G1\n", crc=False)
+    )
+    driver, _ = make_driver()
+    await driver.refresh_status()
+    await driver.send_filament_to_tray(0, 0, spool_id=db.spool_ids[0])
+    printer_api.start_job(1, "part.bgcode")
+    await driver.refresh_status()
+    with caplog.at_level(logging.WARNING):
+        printer_api.end_job("FINISHED", 100)
+        await driver.refresh_status()
+    assert await events_of(db, db.spool_ids[0]) == []
+    assert "giving up" in caplog.text

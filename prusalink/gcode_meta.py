@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 import struct
 import zlib
+from dataclasses import dataclass
 from typing import Any
 
 META_KEY = "filament used [g]"
@@ -50,6 +51,9 @@ _COMPRESSION_HEATSHRINK_12_4 = 3
 # bigger, declared or actually decoded, is rejected before it can use memory.
 MAX_META_BLOCK_BYTES = 1024 * 1024
 
+# Blocks walked before the print metadata; a real file has about five.
+MAX_BLOCKS_BEFORE_METADATA = 64
+
 _GCODE_LINE = re.compile(rb"filament used \[g\]\s*=\s*([^\r\n]*)")
 
 
@@ -59,6 +63,10 @@ class BgcodeIncomplete(Exception):
 
 class BgcodeUnsupported(Exception):
     """The file cannot be read (bad structure or an unknown compression)."""
+
+
+class BgcodeTooManyBlocks(BgcodeUnsupported):
+    """More blocks before the metadata than any real file has: give up."""
 
 
 # ---------------------------------------------------------------- values
@@ -246,8 +254,14 @@ def parse_bgcode(data: bytes) -> list[float] | None:
     checksum_size = 4 if checksum_type == 1 else 0
     pos = _FILE_HEADER_SIZE
     found: dict[int, list[float]] = {}
+    decoded_types: set[int] = set()
+    decoded_total = 0
+    blocks = 0
 
     while True:
+        blocks += 1
+        if blocks > MAX_BLOCKS_BEFORE_METADATA:
+            raise BgcodeTooManyBlocks("too many blocks before the metadata")
         if len(data) < pos + 8:
             raise BgcodeIncomplete()
         block_type, compression, uncompressed = struct.unpack_from("<HHI", data, pos)
@@ -270,12 +284,19 @@ def parse_bgcode(data: bytes) -> list[float] | None:
                 raise BgcodeUnsupported("metadata block declares an oversized size")
             if len(data) < end:
                 raise BgcodeIncomplete()
+            if block_type in decoded_types:
+                pos = end  # only the first block of each type is decoded
+                continue
+            decoded_types.add(block_type)
             (encoding,) = struct.unpack_from("<H", data, pos + header_size)
             if encoding != 0:
                 raise BgcodeUnsupported(f"unknown metadata encoding {encoding}")
             body = _decode_block_data(
                 data[data_start : data_start + compressed], compression, uncompressed
             )
+            decoded_total += len(body)
+            if decoded_total > MAX_META_BLOCK_BYTES:
+                raise BgcodeUnsupported("metadata blocks decode to too much data")
             values = grams_from_meta(_parse_ini(body.decode("utf-8", "replace")))
             if values is not None:
                 found[block_type] = values
@@ -289,22 +310,33 @@ def parse_bgcode(data: bytes) -> list[float] | None:
     return None
 
 
-def bgcode_needed_length(data: bytes | bytearray) -> int:
+@dataclass
+class BgcodeWalk:
+    """Resume point of :func:`bgcode_needed_length` (offset of the next block)."""
+
+    pos: int = _FILE_HEADER_SIZE
+    blocks: int = 0
+
+
+def bgcode_needed_length(data: bytes | bytearray, walk: BgcodeWalk | None = None) -> int:
     """Bytes of a bgcode file needed before its metadata can be parsed.
 
-    Only walks the block headers (no decoding, no copying), so it is cheap to
-    call after every downloaded chunk. Returns 0 once the metadata is
-    complete in ``data``, otherwise the length the buffer has to reach before
-    asking again. Raises BgcodeUnsupported for a malformed or oversized file.
+    Only walks the block headers (no decoding, no copying). ``walk`` keeps the
+    offset of the first block not yet seen complete, so calling it again after
+    more data arrived resumes there instead of starting at the file header.
+    Returns 0 once the metadata is complete in ``data``, otherwise the length
+    the buffer has to reach before asking again. Raises BgcodeUnsupported for a
+    malformed or oversized file and BgcodeTooManyBlocks past the block limit.
     """
+    walk = walk if walk is not None else BgcodeWalk()
     if len(data) < _FILE_HEADER_SIZE:
         return _FILE_HEADER_SIZE
     if bytes(data[:4]) != BGCODE_MAGIC:
         raise BgcodeUnsupported("not a bgcode file")
     (checksum_type,) = struct.unpack_from("<H", data, 8)
     checksum_size = 4 if checksum_type == 1 else 0
-    pos = _FILE_HEADER_SIZE
     while True:
+        pos = walk.pos
         if len(data) < pos + 12:
             return pos + 12
         block_type, compression, uncompressed = struct.unpack_from("<HHI", data, pos)
@@ -327,7 +359,10 @@ def bgcode_needed_length(data: bytes | bytearray) -> int:
             return 0 if len(data) >= end else end
         if len(data) < end:
             return end
-        pos = end
+        walk.pos = end
+        walk.blocks += 1
+        if walk.blocks >= MAX_BLOCKS_BEFORE_METADATA:
+            raise BgcodeTooManyBlocks("too many blocks before the metadata")
 
 
 def looks_like_bgcode(data: bytes) -> bool:
