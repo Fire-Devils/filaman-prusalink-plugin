@@ -332,3 +332,26 @@ def _parses(buffer):
     except gcode_meta.BgcodeUnsupported:
         return True
     return True
+
+
+async def test_bgcode_without_metadata_in_first_4_mb_is_abandoned(
+    printer_api, make_driver, db, caplog
+):
+    from .conftest import _block
+
+    head = b"GCDE" + (1).to_bytes(4, "little") + (0).to_bytes(2, "little")
+    huge_thumbnail = _block(
+        5, b"\x00" * (6 * 1024 * 1024), params=b"\x00\x00\x10\x00\x10\x00", crc=False
+    )
+    printer_api.files["/usb/PART~1.BGC"] = head + huge_thumbnail + make_bgcode()[10:]
+    driver, _ = make_driver()
+    await driver.refresh_status()
+    await driver.send_filament_to_tray(0, 0, spool_id=db.spool_ids[0])
+    printer_api.start_job(1, "part.bgcode")
+    await driver.refresh_status()
+    with caplog.at_level(logging.WARNING):
+        printer_api.end_job("FINISHED", 100)
+        await driver.refresh_status()
+    assert await events_of(db, db.spool_ids[0]) == []
+    assert "giving up" in caplog.text
+    assert driver.health()["connected"] is True

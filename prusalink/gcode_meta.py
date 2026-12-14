@@ -46,6 +46,10 @@ _COMPRESSION_DEFLATE = 1
 _COMPRESSION_HEATSHRINK_11_4 = 2
 _COMPRESSION_HEATSHRINK_12_4 = 3
 
+# A metadata block (key/value text) is a few hundred bytes in practice. Anything
+# bigger, declared or actually decoded, is rejected before it can use memory.
+MAX_META_BLOCK_BYTES = 1024 * 1024
+
 _GCODE_LINE = re.compile(rb"filament used \[g\]\s*=\s*([^\r\n]*)")
 
 
@@ -147,6 +151,8 @@ def heatshrink_decompress(
     Tag bit 1 = literal byte; tag bit 0 = back-reference of ``window_bits``
     offset bits and ``lookahead_bits`` count bits (both stored minus one).
     """
+    if expected_size > MAX_META_BLOCK_BYTES:
+        raise BgcodeUnsupported("heatshrink block too large")
     out = bytearray()
     total_bits = len(data) * 8
     pos = 0
@@ -181,7 +187,9 @@ def heatshrink_decompress(
             raise BgcodeUnsupported("invalid heatshrink back-reference")
         for _ in range(count):
             out.append(out[-offset])
-    return bytes(out[:expected_size])
+    if len(out) != expected_size:
+        raise BgcodeUnsupported("heatshrink output does not match the declared size")
+    return bytes(out)
 
 
 def _decode_block_data(
@@ -190,13 +198,21 @@ def _decode_block_data(
     if compression == _COMPRESSION_NONE:
         return raw
     if compression == _COMPRESSION_DEFLATE:
-        try:
-            return zlib.decompress(raw)
-        except zlib.error:
+        out = None
+        for wbits in (zlib.MAX_WBITS, -zlib.MAX_WBITS):
+            decoder = zlib.decompressobj(wbits)
             try:
-                return zlib.decompress(raw, -15)
-            except zlib.error as exc:
-                raise BgcodeUnsupported(f"deflate error: {exc}") from None
+                out = decoder.decompress(bytes(raw), MAX_META_BLOCK_BYTES)
+            except zlib.error:
+                continue
+            if decoder.unconsumed_tail or len(out) > MAX_META_BLOCK_BYTES:
+                raise BgcodeUnsupported("deflate block expands beyond the limit")
+            break
+        if out is None:
+            raise BgcodeUnsupported("deflate error")
+        if len(out) != uncompressed_size:
+            raise BgcodeUnsupported("deflate output does not match the declared size")
+        return out
     if compression == _COMPRESSION_HEATSHRINK_11_4:
         return heatshrink_decompress(raw, 11, 4, uncompressed_size)
     if compression == _COMPRESSION_HEATSHRINK_12_4:
@@ -250,6 +266,8 @@ def parse_bgcode(data: bytes) -> list[float] | None:
         data_start = pos + header_size + params_size
         end = data_start + compressed + checksum_size
         if block_type in _METADATA_BLOCKS:
+            if compressed > MAX_META_BLOCK_BYTES or uncompressed > MAX_META_BLOCK_BYTES:
+                raise BgcodeUnsupported("metadata block declares an oversized size")
             if len(data) < end:
                 raise BgcodeIncomplete()
             (encoding,) = struct.unpack_from("<H", data, pos + header_size)
@@ -269,6 +287,47 @@ def parse_bgcode(data: bytes) -> list[float] | None:
         if block_type in found:
             return found[block_type]
     return None
+
+
+def bgcode_needed_length(data: bytes | bytearray) -> int:
+    """Bytes of a bgcode file needed before its metadata can be parsed.
+
+    Only walks the block headers (no decoding, no copying), so it is cheap to
+    call after every downloaded chunk. Returns 0 once the metadata is
+    complete in ``data``, otherwise the length the buffer has to reach before
+    asking again. Raises BgcodeUnsupported for a malformed or oversized file.
+    """
+    if len(data) < _FILE_HEADER_SIZE:
+        return _FILE_HEADER_SIZE
+    if bytes(data[:4]) != BGCODE_MAGIC:
+        raise BgcodeUnsupported("not a bgcode file")
+    (checksum_type,) = struct.unpack_from("<H", data, 8)
+    checksum_size = 4 if checksum_type == 1 else 0
+    pos = _FILE_HEADER_SIZE
+    while True:
+        if len(data) < pos + 12:
+            return pos + 12
+        block_type, compression, uncompressed = struct.unpack_from("<HHI", data, pos)
+        header_size = 8
+        compressed = uncompressed
+        if compression != _COMPRESSION_NONE:
+            (compressed,) = struct.unpack_from("<I", data, pos + 8)
+            header_size = 12
+        if block_type == _BLOCK_GCODE:
+            return 0
+        if block_type > _BLOCK_THUMBNAIL:
+            raise BgcodeUnsupported(f"unknown block type {block_type}")
+        if block_type in _METADATA_BLOCKS and (
+            compressed > MAX_META_BLOCK_BYTES or uncompressed > MAX_META_BLOCK_BYTES
+        ):
+            raise BgcodeUnsupported("metadata block declares an oversized size")
+        params_size = 6 if block_type == _BLOCK_THUMBNAIL else 2
+        end = pos + header_size + params_size + compressed + checksum_size
+        if block_type == _BLOCK_PRINT_METADATA:
+            return 0 if len(data) >= end else end
+        if len(data) < end:
+            return end
+        pos = end
 
 
 def looks_like_bgcode(data: bytes) -> bool:

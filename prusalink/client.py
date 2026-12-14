@@ -128,16 +128,17 @@ class PrusaLinkClient:
         *,
         max_bytes: int,
         timeout: float,
-        stop: Callable[[bytes], bool] | None = None,
-    ) -> bytes | None:
+        stop: Callable[[bytearray], bool] | None = None,
+    ) -> bytearray | None:
         """Download a file, at most ``max_bytes``.
 
-        ``stop`` is called with everything received so far after each chunk and
-        may end the download early (returns True). Returns None when the file is
+        ``stop`` is called with the (not copied) buffer received so far after
+        each chunk and may end the download early (returns True); it must be
+        cheap and must not keep the buffer. Returns None when the file is
         larger than ``max_bytes``.
         """
 
-        async def run() -> bytes | None:
+        async def run() -> bytearray | None:
             buffer = bytearray()
             async with self._http.stream(
                 "GET",
@@ -155,9 +156,9 @@ class PrusaLinkClient:
                     buffer.extend(chunk)
                     if len(buffer) > max_bytes:
                         return None
-                    if stop is not None and stop(bytes(buffer)):
+                    if stop is not None and stop(buffer):
                         break
-            return bytes(buffer)
+            return buffer
 
         try:
             return await asyncio.wait_for(run(), timeout=timeout)

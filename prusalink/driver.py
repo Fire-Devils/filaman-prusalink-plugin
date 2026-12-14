@@ -65,6 +65,8 @@ MMU_TOOLS = 5
 MAX_DOWNLOAD_BYTES = 200 * 1024 * 1024
 # A file download may take this many times the request timeout.
 DOWNLOAD_TIMEOUT_FACTOR = 12
+# A bgcode file whose metadata is not within this many bytes is abandoned.
+MAX_BGCODE_SCAN_BYTES = 4 * 1024 * 1024
 # Retries of a booking that failed with an unexpected error.
 MAX_BOOKING_ATTEMPTS = 5
 # A job counted as complete when it vanished at or above this progress.
@@ -588,17 +590,27 @@ class Driver(SlotLocationMixin, BaseDriver):
             )
             return None
 
-        def enough(buffer: bytes) -> bool:
+        state = {"abandoned": False, "need": 0}
+
+        def enough(buffer: bytearray) -> bool:
             # A bgcode file is decided by its first blocks: stop reading there.
-            if not gcode_meta.looks_like_bgcode(buffer):
+            # Only block headers are walked, and only when the buffer has grown
+            # to the length the last walk asked for.
+            if len(buffer) < 4 or bytes(buffer[:4]) != gcode_meta.BGCODE_MAGIC:
+                return False
+            if len(buffer) < state["need"]:
                 return False
             try:
-                gcode_meta.parse_bgcode(buffer)
-            except gcode_meta.BgcodeIncomplete:
-                return False
+                need = gcode_meta.bgcode_needed_length(buffer)
             except gcode_meta.BgcodeUnsupported:
+                return True  # parsed (and reported) after the download
+            if need == 0:
                 return True
-            return True
+            if need > MAX_BGCODE_SCAN_BYTES or len(buffer) > MAX_BGCODE_SCAN_BYTES:
+                state["abandoned"] = True
+                return True
+            state["need"] = need
+            return False
 
         try:
             data = await self._get_client().download(
@@ -612,6 +624,14 @@ class Driver(SlotLocationMixin, BaseDriver):
                 "PrusaLink printer %s: could not download %s: %s", self.printer_id, path, exc
             )
             return None
+        if state["abandoned"]:
+            logger.warning(
+                "PrusaLink printer %s: no metadata in the first %d MB of %s, giving up",
+                self.printer_id,
+                MAX_BGCODE_SCAN_BYTES // (1024 * 1024),
+                path,
+            )
+            return None
         if data is None:
             logger.warning(
                 "PrusaLink printer %s: %s is larger than %d MB, not reading it",
@@ -621,7 +641,8 @@ class Driver(SlotLocationMixin, BaseDriver):
             )
             return None
         try:
-            values = gcode_meta.parse_print_file(data)
+            # Regex scan / inflate of a big file must not block the event loop.
+            values = await asyncio.to_thread(gcode_meta.parse_print_file, data)
         except gcode_meta.BgcodeIncomplete:
             logger.warning(
                 "PrusaLink printer %s: %s ended inside its metadata", self.printer_id, path

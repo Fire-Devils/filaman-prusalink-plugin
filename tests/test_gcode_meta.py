@@ -108,3 +108,67 @@ def test_heatshrink_bad_reference():
 def test_heatshrink_literal_roundtrip():
     data = b"filament used [g]=1.0\n"
     assert gm.heatshrink_decompress(hs_literals(data), 11, 4, len(data)) == data
+
+
+# --------------------------------------------------- hostile files
+
+
+def _bgcode_with_block(block_type, data, *, compression, uncompressed):
+    from .conftest import _block
+
+    head = b"GCDE" + (1).to_bytes(4, "little") + (0).to_bytes(2, "little")
+    return head + _block(
+        block_type, data, compression=compression, uncompressed=uncompressed, crc=False
+    ) + _block(1, b"G1 X1\n", crc=False)
+
+
+def test_deflate_bomb_is_rejected():
+    import zlib
+
+    bomb = zlib.compress(b"A" * (80 * 1024 * 1024))
+    assert len(bomb) < 200 * 1024
+    # declared size small and plausible, real output huge
+    data = _bgcode_with_block(4, bomb, compression=1, uncompressed=100)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(data)
+
+
+def test_deflate_output_must_match_declared_size():
+    import zlib
+
+    body = zlib.compress(b"filament used [g]=1.0\n")
+    data = _bgcode_with_block(4, body, compression=1, uncompressed=5)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(data)
+
+
+@pytest.mark.parametrize("compression", [0, 1, 2])
+def test_oversized_declared_block_is_rejected_before_decoding(compression):
+    declared = gm.MAX_META_BLOCK_BYTES + 1
+    data = _bgcode_with_block(4, b"x=1\n", compression=compression, uncompressed=declared)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(data)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.bgcode_needed_length(data)
+
+
+def test_heatshrink_block_exceeding_its_declared_size_is_rejected():
+    stream = hs_encode([ord("a"), (1, 4)], window_bits=11)  # yields 5 bytes
+    data = _bgcode_with_block(4, stream, compression=2, uncompressed=3)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.parse_bgcode(data)
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.heatshrink_decompress(stream, 11, 4, 3)
+
+
+def test_heatshrink_short_output_is_rejected():
+    stream = hs_literals(b"abc")
+    with pytest.raises(gm.BgcodeUnsupported):
+        gm.heatshrink_decompress(stream + b"", 11, 4, 40)
+
+
+def test_needed_length_tracks_block_headers():
+    data = make_bgcode()
+    assert gm.bgcode_needed_length(data[:5]) > 5
+    assert gm.bgcode_needed_length(data[:40]) > 40
+    assert gm.bgcode_needed_length(data) == 0
