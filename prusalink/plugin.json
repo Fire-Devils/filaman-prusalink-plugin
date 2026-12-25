@@ -4,7 +4,7 @@
   "name": "PrusaLink",
   "driver_key": "prusalink",
   "plugin_type": "driver",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connects Prusa printers with PrusaLink (MK4/MK4S, MK3.9, XL, Core One) to FilaMan, including the MMU3. Shows one slot per tool, assigns spools from FilaMan and books the filament weight of finished and stopped prints. See the README.",
   "author": "FilaMan",
   "homepage": "https://www.filaman.app",

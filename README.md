@@ -15,7 +15,7 @@ Der Treiber verbindet Prusa-Drucker mit **PrusaLink** (lokale REST-API der Buddy
 - Nach dem Druck bucht der Treiber den **Filamentverbrauch** aus den Slicer-Daten auf die Spulen in den Slots (pro Werkzeug).
 - Die Anzeige (Fortschritt, Dateiname, Status, Düsen-/Bett-Temperatur) kommt aus dem zuletzt gelesenen Status.
 
-Plugin-Key / Treiber: `prusalink`, Name „PrusaLink“, Version 0.1.0, Lizenz AGPL-3.0-or-later. Es werden keine zusätzlichen Python-Pakete benötigt (`httpx` bringt FilaMan mit).
+Plugin-Key / Treiber: `prusalink`, Name „PrusaLink“, Version 0.1.1, Lizenz AGPL-3.0-or-later. Es werden keine zusätzlichen Python-Pakete benötigt (`httpx` bringt FilaMan mit).
 
 ### Installation, Schritt für Schritt
 
@@ -97,7 +97,7 @@ The driver connects Prusa printers with **PrusaLink** (local REST API of the Bud
 - After a print the driver books the **filament consumption** from the slicer data to the spools in the slots (per tool).
 - The display state (progress, file name, state, nozzle/bed temperature) comes from the last status read.
 
-Plugin key / driver: `prusalink`, name "PrusaLink", version 0.1.0, license AGPL-3.0-or-later. No extra Python packages are needed (`httpx` ships with FilaMan).
+Plugin key / driver: `prusalink`, name "PrusaLink", version 0.1.1, license AGPL-3.0-or-later. No extra Python packages are needed (`httpx` ships with FilaMan).
 
 ### Installation, step by step
 
