@@ -25,7 +25,7 @@ Plugin-Key / Treiber: `prusalink`, Name „PrusaLink“, Version 0.1.0, Lizenz A
    - **PrusaLink-URL**, z. B. `http://192.168.1.50`
    - **Benutzername** (Standard `maker`) und **Passwort**
    - Alternativ ein **API-Schlüssel** (wird nur verwendet, wenn kein Passwort gesetzt ist)
-   - **Anzahl Slots**: `0` = automatisch (5 mit MMU3, sonst 1), höchstens 5
+   - **Anzahl Slots**: `0` = automatisch (5 mit MMU3, sonst 1), höchstens 8. Bei Werkzeugwechslern wie INDX die Anzahl der Köpfe von Hand eintragen
    - **Verbrauch buchen**: an (Standard) oder aus
    - Optional: TLS-Prüfung, Abfrageintervall (Standard 5 s), Timeout (Standard 10 s)
 4. **Spulen zuweisen:** an der Spule „Slot zuweisen“ und das Werkzeug wählen (oder in der Slot-Ansicht des Druckers).
@@ -107,7 +107,7 @@ Plugin key / driver: `prusalink`, name "PrusaLink", version 0.1.0, license AGPL-
    - **PrusaLink URL**, e.g. `http://192.168.1.50`
    - **Username** (default `maker`) and **password**
    - Alternatively an **API key** (only used when no password is set)
-   - **Number of slots**: `0` = automatic (5 with an MMU3, otherwise 1), at most 5
+   - **Number of slots**: `0` = automatic (5 with an MMU3, otherwise 1), at most 8. For toolchangers such as INDX, enter the number of toolheads by hand
    - **Book consumption**: on (default) or off
    - Optional: TLS verification, poll interval (default 5 s), timeout (default 10 s)
 4. **Assign spools:** on the spool choose "assign to slot" and pick the tool (or use the printer's slot view).

@@ -58,7 +58,7 @@ MAX_POLL_INTERVAL = 300
 DEFAULT_REQUEST_TIMEOUT = 10
 MIN_REQUEST_TIMEOUT = 1
 MAX_REQUEST_TIMEOUT = 120
-MAX_TOOLS = 5
+MAX_TOOLS = 8  # INDX toolchanger; not detected, set via slot_count
 MMU_TOOLS = 5
 
 # Files bigger than this are not downloaded to read the filament weight.

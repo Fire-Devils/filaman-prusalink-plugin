@@ -125,7 +125,15 @@ async def test_configured_slot_count_overrides_auto(printer_api, make_driver):
     assert len(slot_events(events)[0]["slots"]) == 3
     driver2, events2 = make_driver(slot_count=99)
     await driver2.refresh_status()
-    assert len(slot_events(events2)[0]["slots"]) == 5
+    assert len(slot_events(events2)[0]["slots"]) == 8
+
+
+async def test_eight_toolheads_without_mmu(printer_api, make_driver):
+    driver, events = make_driver(slot_count=8)
+    await driver.refresh_status()
+    slots = slot_events(events)[0]["slots"]
+    assert [s["slot_index"] for s in slots] == [f"0-{n}" for n in range(8)]
+    assert slots[7]["slot_name"] == "Slot 8"
 
 
 async def test_unchanged_polls_do_not_emit_again(printer_api, make_driver):

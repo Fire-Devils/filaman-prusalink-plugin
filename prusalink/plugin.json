@@ -93,18 +93,18 @@
       "slot_count": {
         "type": "integer",
         "title": "Number of slots",
-        "description": "0 = automatic: 5 slots when the printer reports an MMU3, otherwise 1. Maximum 5.",
+        "description": "0 = automatic: 5 slots when the printer reports an MMU3, otherwise 1. For toolchangers such as INDX, enter the number of toolheads. Maximum 8.",
         "default": 0,
         "minimum": 0,
-        "maximum": 5,
+        "maximum": 8,
         "x-i18n": {
           "de": {
             "title": "Anzahl Slots",
-            "description": "0 = automatisch: 5 Slots, wenn der Drucker einen MMU3 meldet, sonst 1. Maximal 5."
+            "description": "0 = automatisch: 5 Slots, wenn der Drucker einen MMU3 meldet, sonst 1. Bei Werkzeugwechslern wie INDX die Anzahl der Köpfe eintragen. Maximal 8."
           },
           "fr": {
             "title": "Nombre d’emplacements",
-            "description": "0 = automatique : 5 emplacements si l’imprimante signale un MMU3, sinon 1. Maximum 5."
+            "description": "0 = automatique : 5 emplacements si l’imprimante signale un MMU3, sinon 1. Pour les changeurs d’outils comme INDX, saisir le nombre de têtes. Maximum 8."
           }
         }
       },
