@@ -20,6 +20,12 @@ Consumption
     from PrusaLink's ``file.meta`` or, when that is missing, from the print
     file itself (``gcode_meta.py``). Booking is skipped when the printer is set
     to "FilaMan books the planned weight" (it would be counted twice).
+
+Print jobs
+    After booking, the driver reports the end of the print to FilaMan, which
+    closes the matching pending Slicer-Link job (FilaMan versions without
+    ``print_job_tracking`` are skipped). A print that vanished below 99 % has
+    an unknown outcome and leaves the job open.
 """
 
 from __future__ import annotations
@@ -40,6 +46,15 @@ from app.models.spool import Spool
 from app.plugins.base import BaseDriver
 from app.services.print_job_service import consumption_mode
 from app.services.spool_service import SpoolService
+
+try:
+    from app.services.print_job_tracking import (
+        FinishedPrint,
+        close_finished_print,
+        spools_booked_by_filaman,
+    )
+except ImportError:  # FilaMan without automatic job closing
+    FinishedPrint = close_finished_print = spools_booked_by_filaman = None
 
 from . import gcode_meta
 from .client import PrusaLinkClient, PrusaLinkError, scrub
@@ -119,11 +134,25 @@ class JobTrack:
     grams: list[float] | None = None
     grams_resolved: bool = False
     booked_tools: set[int] = field(default_factory=set)
+    # spool_id -> grams this driver actually booked for the print.
+    booked_grams: dict[int, float] = field(default_factory=dict)
     # When this driver instance first saw the print. Part of the booking key:
     # job ids can repeat after a printer reboot, and the same file printed
     # again must still be booked. A driver restart mid-print gets a new value,
     # which is safe because nothing was booked for that print yet.
-    followed_since: str = field(default_factory=lambda: _now().strftime("%Y%m%dT%H%M%S"))
+    started_at: datetime = field(default_factory=_now)
+
+    @property
+    def followed_since(self) -> str:
+        return self.started_at.strftime("%Y%m%dT%H%M%S")
+
+    @property
+    def print_name(self) -> str:
+        """File name of the print, empty when the printer never told us."""
+        return self.file_name or self.file_path.rsplit("/", 1)[-1]
+
+    def used_fraction(self, completed: bool) -> float:
+        return 1.0 if completed else max(0.0, min(1.0, self.progress / 100.0))
 
 
 class Driver(SlotLocationMixin, BaseDriver):
@@ -463,9 +492,8 @@ class Driver(SlotLocationMixin, BaseDriver):
             and job_id != track.job_id
         ):
             if not track.finalized:
-                await self._finish_job(
-                    track, completed=track.progress >= VANISHED_COMPLETE_PERCENT
-                )
+                completed = track.progress >= VANISHED_COMPLETE_PERCENT
+                await self._finish_job(track, completed=completed, outcome_known=completed)
             track = self._track = None
 
         # A new print on a finished track.
@@ -509,7 +537,7 @@ class Driver(SlotLocationMixin, BaseDriver):
             # job vanished (e.g. polling gap, or the user confirmed on screen).
             if not track.finalized:
                 completed = track.progress >= VANISHED_COMPLETE_PERCENT
-                await self._finish_job(track, completed=completed)
+                await self._finish_job(track, completed=completed, outcome_known=completed)
             self._track = None
             self._job_name = ""
         # BUSY / ATTENTION: wait, the print may still continue.
@@ -671,10 +699,17 @@ class Driver(SlotLocationMixin, BaseDriver):
 
     # ------------------------------------------------------------ booking
 
-    async def _finish_job(self, track: JobTrack, completed: bool) -> None:
-        """Book the print once; retried a few times when something unexpected fails."""
+    async def _finish_job(
+        self, track: JobTrack, completed: bool, outcome_known: bool = True
+    ) -> None:
+        """Book the print once; retried a few times when something unexpected fails.
+
+        Afterwards the print job is closed, unless the booking was given up or
+        it is unknown how the print ended.
+        """
         if track.finalized:
             return
+        booked = True
         try:
             await self._book_job(track, completed)
         except Exception:  # noqa: BLE001
@@ -687,7 +722,44 @@ class Driver(SlotLocationMixin, BaseDriver):
             )
             if track.attempts < MAX_BOOKING_ATTEMPTS:
                 return
+            booked = False
         track.finalized = True
+        if booked and outcome_known:
+            await self._close_print_job(track, completed)
+
+    async def _close_print_job(self, track: JobTrack, completed: bool) -> None:
+        """Let FilaMan close the matching print job; never affects the booking."""
+        if close_finished_print is None or not track.print_name:
+            return
+        try:
+            # Own session: the service commits and rolls back by itself.
+            async with open_session() as db:
+                job_id = await close_finished_print(
+                    db,
+                    FinishedPrint(
+                        printer_id=self.printer_id,
+                        file_name=track.print_name,
+                        success=completed,
+                        fraction=track.used_fraction(completed),
+                        started_at=track.started_at,
+                        booked=dict(track.booked_grams),
+                        source=self.driver_key,
+                    ),
+                )
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "PrusaLink printer %s: closing the print job of '%s' failed",
+                self.printer_id,
+                track.print_name,
+            )
+            return
+        if job_id is not None:
+            logger.info(
+                "PrusaLink printer %s: closed print job %s for '%s'",
+                self.printer_id,
+                job_id,
+                track.print_name,
+            )
 
     async def _book_job(self, track: JobTrack, completed: bool) -> None:
         if not self._book_consumption:
@@ -716,10 +788,17 @@ class Driver(SlotLocationMixin, BaseDriver):
             )
             return
 
-        fraction = 1.0 if completed else max(0.0, min(1.0, track.progress / 100.0))
+        fraction = track.used_fraction(completed)
         count = self._tool_count() or MAX_TOOLS
         per_tool = gcode_meta.assign_tools(track.grams, count)
         file_key = track.file_path or track.download_ref or track.file_name
+        # Spools whose job was confirmed by hand during the print are done.
+        booked_elsewhere: set[int] = set()
+        if spools_booked_by_filaman is not None and track.print_name:
+            async with open_session() as db:
+                booked_elsewhere = await spools_booked_by_filaman(
+                    db, self.printer_id, track.print_name, since=track.started_at
+                )
         errors = 0
         for tool, grams in sorted(per_tool.items()):
             if tool in track.booked_tools:
@@ -737,6 +816,16 @@ class Driver(SlotLocationMixin, BaseDriver):
                     amount,
                     label,
                     self._slot_label(tool),
+                )
+                track.booked_tools.add(tool)
+                continue
+            if spool_id in booked_elsewhere:
+                logger.info(
+                    "PrusaLink printer %s: spool %s already booked by FilaMan for '%s', "
+                    "not booking it again",
+                    self.printer_id,
+                    spool_id,
+                    label,
                 )
                 track.booked_tools.add(tool)
                 continue
@@ -783,6 +872,7 @@ class Driver(SlotLocationMixin, BaseDriver):
                     f"prusalink:{self.printer_id}:{track.job_id}:{track.followed_since}:{file_key}:{tool}"
                 ),
             )
+        track.booked_grams[spool_id] = track.booked_grams.get(spool_id, 0.0) + grams
         logger.info(
             "PrusaLink printer %s: booked %.2f g of '%s' to spool %s (%s)",
             self.printer_id,

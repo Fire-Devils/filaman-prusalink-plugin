@@ -54,6 +54,14 @@ Gebucht wird je Werkzeug **einmal** (`source_event_key` = `prusalink:<Drucker>:<
 - *FilaMan*: der Treiber bucht **nicht**, weil FilaMan das geplante Gewicht des Druckjobs selbst bucht und der Verbrauch sonst doppelt abgezogen würde. Die Entscheidung wird bei jedem Job neu gelesen.
 - Ist „Verbrauch buchen“ ausgeschaltet, bucht der Treiber nie.
 
+**Druckjobs automatisch abschließen (ab Version 0.2.0):** Endet ein Druck, schließt FilaMan den passenden offenen Druckjob aus dem Slicer-Link selbst ab: „Abgeschlossen“ bei `FINISHED`, „Fehlgeschlagen“ bei `STOPPED` oder `ERROR`. Dafür braucht es eine FilaMan-Version mit dieser Funktion; ältere Versionen buchen wie bisher.
+
+- Zugeordnet wird über **Drucker und Dateiname**. Benenne die Datei beim Hochladen auf den Drucker also nicht um.
+- Gibt es **mehrere passende offene Jobs** (dieselbe Datei mehrfach exportiert), bleiben alle offen, weil FilaMan nicht raten soll.
+- Der Job muss vor Beginn des Drucks angelegt worden sein.
+- Er bleibt außerdem offen, wenn der Druck unter 99 % verschwindet (Ergebnis unbekannt), die Buchung scheitert oder der Treiber nichts gebucht hat (Modus *Drucker*/*automatisch*, außer bei Abbruch mit 0 % Fortschritt).
+- Schließt du den Job schon während des Drucks von Hand ab und FilaMan bucht dabei, bucht der Treiber diese Spulen nicht noch einmal.
+
 ### Grenzen
 
 - PrusaLink liefert **keine Information, welcher MMU-Slot tatsächlich geladen wurde**. Der Treiber nimmt die Werkzeugnummer aus dem G-Code (T0 bis T4) und bucht auf die Spule im Slot mit dieser Nummer. Eine Neuzuordnung am Drucker (z. B. nach einem Filamentwechsel-Fehler) sieht er nicht. Ein Druck mit nur einem Filament wird auf Slot 1 gebucht.
@@ -135,6 +143,14 @@ Each tool is booked **once** (`source_event_key` = `prusalink:<printer>:<job>:<f
 - *Printer* or *automatic*: the driver books. In "automatic" FilaMan recognizes the driver booking (a source other than `ui`/print job) as measured consumption and does not book the print job's planned weight on top.
 - *FilaMan*: the driver does **not** book, because FilaMan books the print job's planned weight itself and the spool would be charged twice. The setting is read again for every job.
 - With "Book consumption" switched off the driver never books.
+
+**Closing print jobs automatically (from version 0.2.0):** when a print ends, FilaMan closes the matching pending Slicer-Link print job by itself: "completed" for `FINISHED`, "failed" for `STOPPED` or `ERROR`. This needs a FilaMan version with that feature; older versions book as before.
+
+- The job is matched by **printer and file name**, so do not rename the file when uploading it to the printer.
+- With **several matching pending jobs** (the same file exported more than once) all of them stay open, because FilaMan must not guess.
+- The job must have been created before the print started.
+- It also stays open when the print vanishes below 99 % (outcome unknown), the booking fails, or the driver booked nothing (*printer*/*automatic* mode, except for a print stopped at 0 %).
+- If you confirm the job by hand during the print and FilaMan books it, the driver does not book those spools again.
 
 ### Limitations
 
