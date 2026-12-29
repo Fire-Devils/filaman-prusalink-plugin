@@ -16,9 +16,10 @@ Slots
 Consumption
     When a print ends the driver books the grams the slicer planned (per tool)
     to the spools in the slots: the full weight for a finished job, weight x
-    progress for a stopped / failed / vanished one. The planned weight comes
-    from PrusaLink's ``file.meta`` or, when that is missing, from the print
-    file itself (``gcode_meta.py``). Booking is skipped when the printer is set
+    progress for a stopped / failed / vanished one. The planned weight comes,
+    in this order, from PrusaLink's ``file.meta``, the file API, the matching
+    pending Slicer-Link job in FilaMan, or the print file itself
+    (``gcode_meta.py``). Booking is skipped when the printer is set
     to "FilaMan books the planned weight" (it would be counted twice).
 
 Print jobs
@@ -40,7 +41,9 @@ from typing import Any, Callable
 from urllib.parse import quote, urlparse
 
 import httpx
+from sqlalchemy import select
 
+from app.models.print_job import PrintJob
 from app.models.printer import Printer
 from app.models.spool import Spool
 from app.plugins.base import BaseDriver
@@ -51,10 +54,12 @@ try:
     from app.services.print_job_tracking import (
         FinishedPrint,
         close_finished_print,
+        normalize_print_name,
         spools_booked_by_filaman,
     )
 except ImportError:  # FilaMan without automatic job closing
     FinishedPrint = close_finished_print = spools_booked_by_filaman = None
+    normalize_print_name = None
 
 from . import gcode_meta
 from .client import PrusaLinkClient, PrusaLinkError, scrub
@@ -116,6 +121,25 @@ def _as_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value) if math.isfinite(value) else None
+
+
+def _grams_from_mapping(meta: Any) -> list[float] | None:
+    """Grams per tool from a Slicer-Link job's mapping; None if anything is off."""
+    mapping = meta.get("mapping") if isinstance(meta, dict) else None
+    if not isinstance(mapping, list) or not mapping:
+        return None
+    grams: dict[int, float] = {}
+    for item in mapping:
+        if not isinstance(item, dict):
+            return None
+        index = item.get("index")
+        weight = _as_float(item.get("weight_g"))
+        if type(index) is not int or not 0 <= index <= 63 or index in grams:
+            return None
+        if weight is None or weight <= 0:
+            return None
+        grams[index] = weight
+    return [grams.get(tool, 0.0) for tool in range(max(grams) + 1)]
 
 
 @dataclass
@@ -584,7 +608,7 @@ class Driver(SlotLocationMixin, BaseDriver):
         return None
 
     async def _resolve_grams(self, track: JobTrack) -> list[float] | None:
-        """Planned grams per tool: file.meta, then the file API, then the file."""
+        """Planned grams per tool: file.meta, file API, Slicer-Link job, then the file."""
         values = gcode_meta.grams_from_meta(track.meta)
         if values is not None:
             return values
@@ -608,7 +632,55 @@ class Driver(SlotLocationMixin, BaseDriver):
                     if values is not None:
                         return values
 
+        values = await self._grams_from_print_job(track)
+        if values is not None:
+            return values
+
         return await self._grams_from_file(track)
+
+    async def _grams_from_print_job(self, track: JobTrack) -> list[float] | None:
+        """Planned grams of the one pending Slicer-Link job of this print.
+
+        Spares the download of a big file. Matches like ``close_finished_print``;
+        list position is the G-code tool number.
+        """
+        if normalize_print_name is None or not track.print_name:
+            return None
+        try:
+            wanted = normalize_print_name(track.print_name)
+            async with open_session() as db:
+                pending = await db.execute(
+                    select(PrintJob.id, PrintJob.name, PrintJob.meta).where(
+                        PrintJob.status == "pending",
+                        PrintJob.source == "slicer_link",
+                        PrintJob.printer_id == self.printer_id,
+                        PrintJob.created_at <= track.started_at.astimezone(timezone.utc),
+                    )
+                )
+                matches = [
+                    (job_id, meta)
+                    for job_id, name, meta in pending
+                    if wanted and normalize_print_name(name) == wanted
+                ]
+            if len(matches) != 1:
+                return None
+            job_id, meta = matches[0]
+            values = _grams_from_mapping(meta)
+        except Exception:  # noqa: BLE001
+            logger.exception(
+                "PrusaLink printer %s: looking up the print job of '%s' failed",
+                self.printer_id,
+                track.print_name,
+            )
+            return None
+        if values is not None:
+            logger.info(
+                "PrusaLink printer %s: using the planned weight of '%s' from print job %s",
+                self.printer_id,
+                track.print_name,
+                job_id,
+            )
+        return values
 
     async def _grams_from_file(self, track: JobTrack) -> list[float] | None:
         path = self._download_path(track)

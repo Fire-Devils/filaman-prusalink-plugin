@@ -10,6 +10,7 @@ from app.services import print_job_service as svc
 from app.services.spool_service import SpoolService
 from prusalink import driver as drv
 
+from .conftest import make_bgcode
 from .test_consumption import META, events_of, set_mode, setup_mmu
 
 
@@ -227,7 +228,12 @@ async def test_missing_spool_is_not_reported_as_booked(printer_api, make_driver,
 
 
 async def test_old_filaman_without_tracking(printer_api, make_driver, db, monkeypatch):
-    for name in ("FinishedPrint", "close_finished_print", "spools_booked_by_filaman"):
+    for name in (
+        "FinishedPrint",
+        "close_finished_print",
+        "spools_booked_by_filaman",
+        "normalize_print_name",
+    ):
         monkeypatch.setattr(drv, name, None)
     job_id = await add_job(db)
     driver = await start_print(printer_api, make_driver, db)
@@ -237,3 +243,133 @@ async def test_old_filaman_without_tracking(printer_api, make_driver, db, monkey
     assert len(await all_events(db)) == 2
     assert driver._track.finalized is True
     assert (await get_job(db, job_id)).status == "pending"
+
+
+# ------------------------------------------- planned weight from the print job
+
+
+def entry(index, weight):
+    return {"index": index, "slot_no": 9, "weight_g": weight}
+
+
+MAPPING = [entry(0, 10.0), entry(2, 20.0)]
+
+
+async def add_mapped_job(db, mapping=MAPPING, **kwargs):
+    job_id = await add_job(db, **kwargs)
+    async with db.sessions() as session:
+        job = await session.get(PrintJob, job_id)
+        job.meta = {"mapping": mapping}
+        await session.commit()
+    return job_id
+
+
+async def start_without_meta(printer_api, make_driver, db, progress=0.0):
+    """Like Prusa firmware: no file.meta, the file itself has 1 g and 2 g."""
+    driver, _ = await setup_mmu(printer_api, make_driver, db)
+    printer_api.files["/usb/PART~1.BGC"] = make_bgcode("1.0, 0.0, 2.0")
+    printer_api.start_job(5, "part.bgcode")
+    await driver.refresh_status()
+    if progress:
+        printer_api.progress(progress)
+        await driver.refresh_status()
+    return driver
+
+
+async def finish(printer_api, driver):
+    printer_api.end_job("FINISHED", 100)
+    await driver.refresh_status()
+
+
+async def booked(db):
+    return [(spool, delta) for spool, _, delta in await all_events(db)]
+
+
+async def test_job_weight_is_used_without_download(printer_api, make_driver, db, caplog):
+    job_id = await add_mapped_job(db)
+    driver = await start_without_meta(printer_api, make_driver, db)
+    with caplog.at_level(logging.INFO):
+        await finish(printer_api, driver)
+
+    first, second = db.spool_ids[0], db.spool_ids[1]
+    assert await booked(db) == [(first, -10.0), (second, -20.0)]
+    assert (await get_job(db, job_id)).status == "completed"
+    assert printer_api.count("/usb/PART~1.BGC") == 0
+    assert f"from print job {job_id}" in caplog.text
+
+
+async def test_job_weight_of_stopped_print(printer_api, make_driver, db):
+    job_id = await add_mapped_job(db)
+    driver = await start_without_meta(printer_api, make_driver, db, progress=50)
+    printer_api.end_job("STOPPED")
+    await driver.refresh_status()
+
+    first, second = db.spool_ids[0], db.spool_ids[1]
+    assert await booked(db) == [(first, -5.0), (second, -10.0)]
+    assert (await get_job(db, job_id)).status == "failed"
+    assert printer_api.count("/usb/PART~1.BGC") == 0
+
+
+async def test_job_weight_with_unused_tools(printer_api, make_driver, db):
+    await add_mapped_job(db, mapping=[entry(3, 7.0), entry(0, 4.0)])
+    driver = await start_without_meta(printer_api, make_driver, db)
+    await driver.send_filament_to_tray(0, 3, spool_id=db.spool_ids[2])
+    await finish(printer_api, driver)
+
+    assert await booked(db) == [(db.spool_ids[0], -4.0), (db.spool_ids[2], -7.0)]
+
+
+async def assert_file_was_used(printer_api, db):
+    first, second = db.spool_ids[0], db.spool_ids[1]
+    assert await booked(db) == [(first, -1.0), (second, -2.0)]
+    assert printer_api.count("/usb/PART~1.BGC") == 1
+
+
+async def test_two_matching_jobs_fall_back_to_the_file(printer_api, make_driver, db):
+    await add_mapped_job(db)
+    await add_mapped_job(db, name="PART.gcode")
+    driver = await start_without_meta(printer_api, make_driver, db)
+    await finish(printer_api, driver)
+
+    await assert_file_was_used(printer_api, db)
+
+
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        [],
+        None,
+        ["x"],
+        [entry(True, 1.0)],
+        [entry(-1, 1.0)],
+        [entry(64, 1.0)],
+        [entry("0", 1.0)],
+        [entry(0, 0)],
+        [entry(0, "10")],
+        [entry(0, float("inf"))],
+        [entry(0, 10**400)],
+        [entry(0, 10.0), entry(0, 20.0)],
+        [entry(0, 10.0), {"index": 2}],
+    ],
+)
+async def test_malformed_mapping_falls_back_to_the_file(printer_api, make_driver, db, mapping):
+    await add_mapped_job(db, mapping=mapping)
+    driver = await start_without_meta(printer_api, make_driver, db)
+    await finish(printer_api, driver)
+
+    await assert_file_was_used(printer_api, db)
+
+
+async def test_job_lookup_error_falls_back_to_the_file(
+    printer_api, make_driver, db, monkeypatch, caplog
+):
+    def broken(*args):
+        raise RuntimeError("database is locked")
+
+    await add_mapped_job(db)
+    driver = await start_without_meta(printer_api, make_driver, db)
+    monkeypatch.setattr(drv, "select", broken)
+    await finish(printer_api, driver)
+
+    await assert_file_was_used(printer_api, db)
+    assert "looking up the print job" in caplog.text

@@ -44,7 +44,8 @@ Das **geplante Gewicht** (`filament used [g]`, ein Wert je Werkzeug) kommt, in d
 
 1. `file.meta` des Jobs (`filament used [g]` oder `filament used [g] per tool`; Zahl, Liste oder Text wie `"1.2, 3.4"`),
 2. den Metadaten der Datei über `GET /api/v1/files/...`,
-3. der Druckdatei selbst (Download über `refs.download`, sonst `/usb/<Pfad>`; maximal 200 MB): bei `.gcode` die Zeile `; filament used [g] = ...`, bei `.bgcode` die Metadaten-Blöcke (Kompression keine, Deflate und Heatshrink werden gelesen; es werden nur die ersten Blöcke geladen, nicht die ganze Datei). Der Download passiert erst nach dem Druck, nicht währenddessen.
+3. deinem offenen Druckjob aus dem Slicer-Link in FilaMan (genau ein Job mit diesem Drucker und Dateinamen, vor Druckbeginn angelegt), damit große Dateien nicht geladen werden müssen,
+4. der Druckdatei selbst (Download über `refs.download`, sonst `/usb/<Pfad>`; maximal 200 MB): bei `.gcode` die Zeile `; filament used [g] = ...`, bei `.bgcode` die Metadaten-Blöcke (Kompression keine, Deflate und Heatshrink werden gelesen; es werden nur die ersten Blöcke geladen, nicht die ganze Datei). Der Download passiert erst nach dem Druck, nicht währenddessen.
 
 Gebucht wird je Werkzeug **einmal** (`source_event_key` = `prusalink:<Drucker>:<Job>:<Datei>:<Werkzeug>`), ein erneuter Poll oder Neustart bucht nichts doppelt. Werkzeuge mit 0 g oder ohne zugewiesene Spule werden übersprungen (Hinweis im Log). Ein Job, der schon vor dem Start des Treibers `FINISHED` war, wird nicht gebucht; startet der Treiber mitten im Druck, wird am Ende trotzdem gebucht.
 
@@ -134,7 +135,8 @@ The **planned weight** (`filament used [g]`, one value per tool) comes, in this 
 
 1. the job's `file.meta` (`filament used [g]` or `filament used [g] per tool`; number, list or text like `"1.2, 3.4"`),
 2. the file's metadata via `GET /api/v1/files/...`,
-3. the print file itself (downloaded from `refs.download`, else `/usb/<path>`; at most 200 MB): for `.gcode` the line `; filament used [g] = ...`, for `.bgcode` the metadata blocks (compression none, deflate and heatshrink are decoded; only the first blocks are downloaded, not the whole file). The download happens after the print, never during it.
+3. your pending Slicer-Link print job in FilaMan (exactly one job with this printer and file name, created before the print started), so large files need not be downloaded,
+4. the print file itself (downloaded from `refs.download`, else `/usb/<path>`; at most 200 MB): for `.gcode` the line `; filament used [g] = ...`, for `.bgcode` the metadata blocks (compression none, deflate and heatshrink are decoded; only the first blocks are downloaded, not the whole file). The download happens after the print, never during it.
 
 Each tool is booked **once** (`source_event_key` = `prusalink:<printer>:<job>:<file>:<tool>`), so repeated polls or restarts never double-book. Tools with 0 g or without an assigned spool are skipped (noted in the log). A job that was already `FINISHED` before the driver started is not booked; if the driver starts in the middle of a print it still books at the end.
 
